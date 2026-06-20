@@ -17,10 +17,13 @@
     "db:migrate": "pnpm --filter @vigia/db run migrate",
     "db:studio": "pnpm --filter @vigia/db run studio",
     "seed": "tsx scripts/seed-election.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "clean": "turbo run clean && rm -rf node_modules"
   },
   "devDependencies": {
     "@types/node": "20.17.10",
+    "prettier": "3.4.2",
     "@vigia/crypto": "workspace:*",
     "@vigia/db": "workspace:*",
     "@vigia/schemas": "workspace:*",
