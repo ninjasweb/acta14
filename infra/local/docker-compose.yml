@@ -1,0 +1,31 @@
+# Vigía E-14 — Postgres local con pgmq (ADR-001: modelo de despliegue local).
+# Uso:
+#   docker compose -f infra/local/docker-compose.yml up -d
+#   # luego, desde la raíz:  pnpm db:migrate  &&  psql "$DATABASE_URL" -f infra/local/post-migrate.sql
+#
+# NOTA: la imagen debe traer la extensión `pgmq`. Por defecto usamos la imagen
+# de Tembo (Postgres 16 + pgmq). Si no estuviera disponible, alterna a
+# `supabase/postgres` (también incluye pgmq). Verifica en el primer arranque:
+#   docker exec vigia-db psql -U vigia -d vigia -c "select extname from pg_extension;"
+services:
+  db:
+    image: quay.io/tembo/pg16-pgmq:latest
+    container_name: vigia-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vigia
+      POSTGRES_PASSWORD: vigia
+      POSTGRES_DB: vigia
+    ports:
+      - "5432:5432"
+    volumes:
+      - vigia-pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vigia -d vigia"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  vigia-pgdata:

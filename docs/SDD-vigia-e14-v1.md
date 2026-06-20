@@ -77,6 +77,8 @@ Estos principios condicionan TODO el diseño. Cualquier PR que los viole se rech
 ### 3.1 Stack definitivo (lo más simple que funcione 100%)
 
 > **DEC-01 — "Todo sobre Supabase + un worker Python".** Se minimiza el número de proveedores para reducir puntos de fallo operativos, manteniendo capacidad real de OCR/visión.
+>
+> **⚠️ Actualización (ADR-001).** Para el MVP a escala "miles", el **target de despliegue** es **local + Cloudflare R2/B2** (costo casi-cero): Postgres+pgmq+workers locales, evidencia en R2 con backup B2, publicación como snapshot estático en Cloudflare Pages. Supabase queda como **ruta de escalamiento gestionada**. La **arquitectura lógica** de esta sección (componentes, colas, datos, agentes) **no cambia** — solo cambia dónde se despliega y cómo se expone lo público. Ver `docs/adr-001-costos-y-despliegue.md`.
 
 | Capa | Tecnología | Justificación |
 |------|-----------|---------------|
