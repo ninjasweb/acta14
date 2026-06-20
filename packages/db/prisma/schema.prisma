@@ -1,0 +1,327 @@
+// =============================================================================
+// Vigía E-14 — Esquema de datos (Prisma)
+// Basado en SDD §7 / documento-tecnico-v-0-1.md §7, endurecido con FKs,
+// constraints e índices. Las CHECK constraints de rango, políticas RLS,
+// extensiones (pgmq, pg_cron) y colas se aplican vía infra/supabase/*.sql.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------------------------------
+// Enums (conjuntos cerrados; el resto se mantiene como TEXT por flexibilidad)
+// ----------------------------------------------------------------------------
+
+enum UserRole {
+  admin
+  reviewer
+  legal
+  observer
+}
+
+enum TimestampStatus {
+  pending
+  confirmed
+  failed
+}
+
+enum SeveritySource {
+  auto
+  human
+}
+
+// ----------------------------------------------------------------------------
+// Núcleo electoral
+// ----------------------------------------------------------------------------
+
+model Election {
+  id           String   @id @default(cuid())
+  name         String
+  country      String   @default("CO")
+  electionType String   @map("election_type")
+  electionDate DateTime @map("election_date") @db.Date
+  round        String?
+  status       String   @default("active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  territories      Territory[]
+  sources          Source[]
+  formObservations FormObservation[]
+  manifests        Manifest[]
+  diffs            Diff[]
+  alerts           Alert[]
+
+  @@map("elections")
+}
+
+model Territory {
+  id               String   @id @default(cuid())
+  electionId       String   @map("election_id")
+  departmentCode   String?  @map("department_code")
+  departmentName   String?  @map("department_name")
+  municipalityCode String?  @map("municipality_code")
+  municipalityName String?  @map("municipality_name")
+  zoneCode         String?  @map("zone_code")
+  postCode         String?  @map("post_code")
+  postName         String?  @map("post_name")
+  tableNumber      String?  @map("table_number")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election         Election          @relation(fields: [electionId], references: [id], onDelete: Restrict)
+  formObservations FormObservation[]
+  alerts           Alert[]
+
+  // Unicidad por tupla electoral (RF-03 CA-03.2)
+  @@unique([electionId, departmentCode, municipalityCode, zoneCode, postCode, tableNumber], name: "uq_territory")
+  @@index([electionId])
+  @@map("territories")
+}
+
+model Source {
+  id          String   @id @default(cuid())
+  electionId  String   @map("election_id")
+  sourceType  String   @map("source_type") // official | witness | observer | media | citizen_unverified
+  name        String
+  baseUrl     String   @map("base_url")
+  description String?
+  isOfficial  Boolean  @default(false) @map("is_official")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election         Election          @relation(fields: [electionId], references: [id], onDelete: Restrict)
+  formObservations FormObservation[]
+  fetchErrors      FetchError[]
+
+  @@index([electionId])
+  @@map("sources")
+}
+
+// ----------------------------------------------------------------------------
+// Evidencia: cada descarga es una observación única e inmutable (P1)
+// ----------------------------------------------------------------------------
+
+model FormObservation {
+  id                    String   @id @default(cuid())
+  electionId            String   @map("election_id")
+  territoryId           String   @map("territory_id")
+  sourceId              String   @map("source_id")
+  formType              String   @map("form_type")
+  sourceUrl             String   @map("source_url")
+  downloadedAtUtc       DateTime @map("downloaded_at_utc") @db.Timestamptz(6)
+  downloadedAtLocal     DateTime @map("downloaded_at_local") @db.Timestamptz(6)
+  httpStatus            Int?     @map("http_status")
+  contentType           String?  @map("content_type")
+  contentLength         BigInt?  @map("content_length")
+  originalFilename      String?  @map("original_filename")
+  storageBucket         String   @map("storage_bucket")
+  storageKey            String   @map("storage_key")
+  sha256                String // NOT NULL — referencia principal de integridad (RF-05)
+  sha512                String?
+  blake3                String?
+  fileSizeBytes         BigInt?  @map("file_size_bytes")
+  etag                  String?
+  lastModified          String?  @map("last_modified")
+  agentVersion          String?  @map("agent_version")
+  runId                 String?  @map("run_id")
+  previousObservationId String?  @map("previous_observation_id")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election    Election   @relation(fields: [electionId], references: [id], onDelete: Restrict)
+  territory   Territory  @relation(fields: [territoryId], references: [id], onDelete: Restrict)
+  source      Source     @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  previous    FormObservation?  @relation("ObservationHistory", fields: [previousObservationId], references: [id], onDelete: Restrict)
+  next        FormObservation[] @relation("ObservationHistory")
+
+  ocrResults   OcrResult[]
+  llmAnalyses  LlmAnalysis[]
+  diffsAsA     Diff[]        @relation("DiffObservationA")
+  diffsAsB     Diff[]        @relation("DiffObservationB")
+
+  @@index([electionId])
+  @@index([territoryId, formType])
+  @@index([sha256])
+  @@index([previousObservationId])
+  @@map("form_observations")
+}
+
+model Manifest {
+  id                String          @id @default(cuid())
+  electionId        String          @map("election_id")
+  batchId           String          @map("batch_id")
+  manifestType      String          @map("manifest_type")
+  storageKey        String          @map("storage_key")
+  sha256            String
+  signedBy          String?         @map("signed_by")
+  signature         String?
+  timestampMethod   String?         @map("timestamp_method")
+  timestampProofKey String?         @map("timestamp_proof_key")
+  timestampStatus   TimestampStatus @default(pending) @map("timestamp_status")
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election Election @relation(fields: [electionId], references: [id], onDelete: Restrict)
+
+  @@index([electionId])
+  @@index([batchId])
+  @@map("manifests")
+}
+
+// ----------------------------------------------------------------------------
+// Análisis: capas separadas (P3)
+// ----------------------------------------------------------------------------
+
+model Diff {
+  id                      String   @id @default(cuid())
+  electionId              String   @map("election_id")
+  observationAId          String   @map("observation_a_id")
+  observationBId          String   @map("observation_b_id")
+  diffType                String   @map("diff_type")
+  binaryChanged           Boolean? @map("binary_changed")
+  visualChanged           Boolean? @map("visual_changed")
+  ocrChanged              Boolean? @map("ocr_changed")
+  electoralContentChanged Boolean? @map("electoral_content_changed")
+  severity                Int      @default(0) // CHECK 0..5 vía infra SQL
+  summary                 String?
+  diffArtifactKey         String?  @map("diff_artifact_key")
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election      Election        @relation(fields: [electionId], references: [id], onDelete: Restrict)
+  observationA  FormObservation @relation("DiffObservationA", fields: [observationAId], references: [id], onDelete: Restrict)
+  observationB  FormObservation @relation("DiffObservationB", fields: [observationBId], references: [id], onDelete: Restrict)
+  llmAnalyses   LlmAnalysis[]
+  alerts        Alert[]
+
+  @@index([electionId])
+  @@index([observationAId])
+  @@index([observationBId])
+  @@map("diffs")
+}
+
+model OcrResult {
+  id             String   @id @default(cuid())
+  observationId  String   @map("observation_id")
+  engine         String
+  engineVersion  String?  @map("engine_version")
+  rawText        String?  @map("raw_text")
+  structuredJson Json?    @map("structured_json")
+  confidence     Decimal? @db.Decimal(5, 4)
+  status         String   @default("pending")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  observation FormObservation @relation(fields: [observationId], references: [id], onDelete: Restrict)
+
+  @@index([observationId])
+  @@map("ocr_results")
+}
+
+model LlmAnalysis {
+  id                  String   @id @default(cuid())
+  observationId       String?  @map("observation_id")
+  diffId              String?  @map("diff_id")
+  modelProvider       String   @map("model_provider")
+  modelName           String   @map("model_name")
+  promptVersion       String   @map("prompt_version")
+  inputHash           String   @map("input_hash") // hash del payload enviado (RF-12 CA-12.2)
+  outputJson          Json?    @map("output_json")
+  confidenceLabel     String?  @map("confidence_label")
+  riskLabel           String?  @map("risk_label")
+  requiresHumanReview Boolean  @default(true) @map("requires_human_review")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  observation FormObservation? @relation(fields: [observationId], references: [id], onDelete: Restrict)
+  diff        Diff?            @relation(fields: [diffId], references: [id], onDelete: Restrict)
+  prompt      PromptVersion    @relation(fields: [promptVersion], references: [version], onDelete: Restrict)
+
+  @@index([observationId])
+  @@index([diffId])
+  @@index([inputHash])
+  @@map("llm_analyses")
+}
+
+model Alert {
+  id              String         @id @default(cuid())
+  electionId      String         @map("election_id")
+  territoryId     String?        @map("territory_id")
+  diffId          String?        @map("diff_id")
+  alertLevel      Int            @map("alert_level") // CHECK 0..5 vía infra SQL
+  severitySource  SeveritySource @default(auto) @map("severity_source")
+  title           String
+  description     String
+  evidenceSummary String?        @map("evidence_summary")
+  status          String         @default("pending_review")
+  reviewedBy      String?        @map("reviewed_by")
+  reviewedAt      DateTime?      @map("reviewed_at") @db.Timestamptz(6)
+  public          Boolean        @default(false) // P4: nunca público por defecto
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  election  Election   @relation(fields: [electionId], references: [id], onDelete: Restrict)
+  territory Territory? @relation(fields: [territoryId], references: [id], onDelete: Restrict)
+  diff      Diff?      @relation(fields: [diffId], references: [id], onDelete: Restrict)
+
+  @@index([electionId])
+  @@index([alertLevel])
+  @@index([public])
+  @@map("alerts")
+}
+
+// ----------------------------------------------------------------------------
+// Operación / auditoría (tablas nuevas — SDD §7.1)
+// ----------------------------------------------------------------------------
+
+model FetchError {
+  id          String   @id @default(cuid())
+  territoryId String?  @map("territory_id")
+  sourceId    String?  @map("source_id")
+  formType    String?  @map("form_type")
+  url         String?
+  httpStatus  Int?     @map("http_status")
+  error       String?
+  runId       String?  @map("run_id")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  source Source? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+
+  @@index([sourceId])
+  @@map("fetch_errors")
+}
+
+/// Registro de auditoría append-only. UPDATE/DELETE se niegan vía RLS (infra SQL).
+model AuditLog {
+  id        String   @id @default(cuid())
+  actor     String?  // auth.users(id) — FK añadida vía SQL
+  action    String
+  entity    String
+  entityId  String   @map("entity_id")
+  payload   Json?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([entity, entityId])
+  @@map("audit_log")
+}
+
+model PromptVersion {
+  version   String   @id
+  task      String
+  body      String
+  model     String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  llmAnalyses LlmAnalysis[]
+
+  @@map("prompt_versions")
+}
+
+/// Perfil de usuario y rol. `id` mapea a auth.users(id) de Supabase (FK vía SQL).
+model UserProfile {
+  id          String   @id
+  role        UserRole @default(observer)
+  displayName String?  @map("display_name")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("users_profile")
+}
