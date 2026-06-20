@@ -1,0 +1,26 @@
+{
+  "name": "@vigia/worker-node",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "clean": "rm -rf dist .turbo *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@vigia/crypto": "workspace:*",
+    "@vigia/db": "workspace:*",
+    "@vigia/evidence": "workspace:*",
+    "@vigia/llm": "workspace:*",
+    "@vigia/schemas": "workspace:*",
+    "@vigia/validators": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "20.17.10",
+    "tsx": "4.19.2",
+    "typescript": "5.7.2"
+  }
+}
